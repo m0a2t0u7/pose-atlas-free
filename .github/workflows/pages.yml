@@ -14,6 +14,9 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
 jobs:
   deploy:
     environment:
@@ -21,6 +24,37 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
+      - name: Verify patched JavaScript Actions runtime
+        id: node_runtime_guard
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, shlex, subprocess
+          pid = os.getppid()
+          root = None
+          for _ in range(12):
+              command = subprocess.check_output(['ps', '-p', str(pid), '-o', 'command='], text=True).strip()
+              for argument in shlex.split(command):
+                  if argument.endswith('/bin/Runner.Worker'):
+                      root = pathlib.Path(argument).parent.parent
+                      break
+              if root:
+                  break
+              parent = subprocess.check_output(['ps', '-p', str(pid), '-o', 'ppid='], text=True).strip()
+              if not parent or int(parent) <= 1:
+                  break
+              pid = int(parent)
+          if root is None:
+              raise SystemExit('::error::Cannot locate the active GitHub Actions runner; refusing unchecked JavaScript Actions.')
+          node = root / 'externals' / 'node24' / 'bin' / 'node'
+          if not node.is_file():
+              raise SystemExit('::error::Runner has no Node.js 24 runtime. Upgrade runner to v2.338.1 or newer.')
+          version = subprocess.check_output([str(node), '--version'], text=True).strip()
+          parts = tuple(map(int, version.lstrip('v').split('.')))
+          if not ((24, 22, 1) <= parts < (25, 0, 0)):
+              raise SystemExit('::error::Unpatched Actions runtime ' + version + '; require Node.js 24.22.1 or newer in the 24.x line.')
+          print('Verified Actions runtime ' + version)
+          PY
       - name: Checkout
         uses: actions/checkout@v4
       - name: Configure Pages
